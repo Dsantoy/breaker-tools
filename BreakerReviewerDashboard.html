@@ -77,6 +77,11 @@
     .b-pill.g { background:#DCFCE7; color:#166534; }
     .b-pill.r { background:#FEE2E2; color:#991B1B; }
     .b-pill.u { background:#F1F5F9; color:#64748B; }
+    .unit-sum { background:#EEF3FC; border:1px solid #C7D7F5; border-radius:8px; padding:10px 12px; margin-bottom:10px; }
+.unit-sum-row { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; font-size:12px; color:#002D59; padding:3px 0; }
+.unit-sum-line { font-weight:800; min-width:210px; }
+.unit-chip { background:#fff; border:1px solid #C7D7F5; border-radius:99px; padding:1px 9px; font-size:11px; font-weight:600; }
+.unit-chip.held { background:#FEF2F2; border-color:#FECACA; color:#991B1B; }
 
     /* Actions */
     .action-bar { padding:14px 22px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
@@ -1186,6 +1191,47 @@
     const LogoMark = ({ size=28 }) => (
       <img src="https://raw.githubusercontent.com/Dsantoy/breaker-tools/main/ampersand-mark-white.svg" width={size} height={size} alt=""/>
     );
+    function unitLine(b) {
+  const raw = b.poLine ?? b.line ?? (/Line\s*(\d+)/i.exec(b.parentName||"")||[])[1];
+  const n = parseInt(raw, 10);
+  return isNaN(n) ? null : n;
+}
+const shortUnit = b => (b.name||"").replace(/^\s*\d+\s*kV\s*/i, "");
+function groupUnits(breakers=[]) {
+  const g = {};
+  breakers.forEach(b => {
+    const n = unitLine(b), d = (b.deliveryDate||"").slice(0,10);
+    const key = n!=null ? "L"+n : "D"+(d||"?");
+    (g[key] = g[key] || { n, d, units: [] }).units.push(b);
+  });
+  return Object.values(g).sort((a,b) => (a.n??999)-(b.n??999) || (a.d||"").localeCompare(b.d||""));
+}
+function UnitSummary({ breakers=[], oppNum }) {
+  if (!breakers.length) return null;
+  return (
+    <div className="unit-sum">
+      <div className="breaker-lbl">Selected units ({breakers.length})</div>
+      {groupUnits(breakers).map(g => {
+        const f = g.units[0];
+        const sorted = [...g.units].sort((a,b) => parseInt(shortUnit(a).replace(/\D/g,""))-parseInt(shortUnit(b).replace(/\D/g,"")));
+        return (
+          <div className="unit-sum-row" key={(g.n??"d")+(g.d||"")}>
+            <span className="unit-sum-line">
+              {g.n!=null ? `Line ${g.n}` : "Line unknown"}
+              {[f.voltage&&` · ${f.voltage}kV`, f.manufacturer&&` ${f.manufacturer}`, g.d&&` · ${g.d}`].filter(Boolean).join("")}
+            </span>
+            <span style={{ display:"flex", gap:5, flexWrap:"wrap" }}>
+              {sorted.map(b => {
+                const held = ["Pending Reservation","Reserved"].includes(b.status) && (b.oppTag||"")!==(oppNum||"");
+                return <span key={b.id} className={"unit-chip"+(held?" held":"")} title={b.status+(held&&b.oppTag?` (held by ${b.oppTag})`:"")}>{shortUnit(b)}</span>;
+              })}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
     function App() {
       const [reviewerEmail, setReviewerEmail] = useState("");
@@ -1519,6 +1565,7 @@
                   {/* Breaker units */}
                   <div className="breaker-section">
                     <div className="breaker-lbl">Requested Breaker Units</div>
+<UnitSummary breakers={req.breakers} oppNum={req.opportunityNum}/>
                     {req.breakers.length===0 ? (
                       <div style={{ fontSize:12, color:"#94A3B8" }}>No breaker details available</div>
                     ) : req.breakers.map(b => {
@@ -1628,7 +1675,8 @@
                       ))}
                     </div>
                     <div className="breaker-section">
-                      <div className="breaker-lbl">Queued Breaker Units</div>
+<div className="breaker-lbl">Queued Breaker Units</div>
+<UnitSummary breakers={req.breakers} oppNum={req.opportunityNum}/>                     
                       {req.breakers.map(b => {
                         const ss = b.status==="Pending Review"?{color:"#92400E",bg:"#FEF3C7"}:b.status==="Pending Reservation"?{color:"#1D4ED8",bg:"#DBEAFE"}:{color:"#64748B",bg:"#F1F5F9"};
                         return (
@@ -1844,8 +1892,9 @@
                     </div>
                   )}
                   <div className="breaker-section">
-                    <div className="breaker-lbl">Requested Breaker Units</div>
-                    {brs.length===0 ? (
+                  <div className="breaker-lbl">Requested Breaker Units</div>
+<UnitSummary breakers={brs} oppNum={h.opportunityNum}/>
+{brs.length===0 ? (
                       <div style={{ fontSize:12, color:"#94A3B8" }}>No breaker details available</div>
                     ) : brs.map(b=>{
                       const isAvail=b.status==="Available", isResv=b.status==="Reserved";
