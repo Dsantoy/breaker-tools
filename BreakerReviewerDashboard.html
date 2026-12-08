@@ -1740,6 +1740,9 @@ function UnitSummary({ breakers=[], oppNum }) {
                         <div><div className="meta-lbl">Opportunity #</div><div className="meta-val">{req.opportunityNum||"—"}</div></div>
                         <div><div className="meta-lbl">Units</div><div className="meta-val">{req.breakerIds.length} unit{req.breakerIds.length!==1?"s":""}</div></div>
                       </div>
+                      <div className="breaker-section">
+  <UnitSummary breakers={req.breakers} oppNum={req.opportunityNum}/>
+</div>
                       <div className="action-bar">
                         {mrs.done ? (
                           <div style={{ color:"#1A9B5A", fontWeight:600, fontSize:12 }}>✓ Marked as Reserved — breakers are now fully locked.</div>
