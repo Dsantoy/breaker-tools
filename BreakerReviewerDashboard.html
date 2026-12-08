@@ -1186,6 +1186,109 @@
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.json();
     }
+    /* ── Milestone Schedule page (live from Monday via the Worker) ── */
+    function addMonths(iso, n) {            // Excel EDATE-style: clamps to month end
+      if (!iso) return "";
+      const [y, m, d] = iso.slice(0,10).split("-").map(Number);
+      const t = new Date(Date.UTC(y, m - 1 + n, 1));
+      const last = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();
+      t.setUTCDate(Math.min(d, last));
+      return t.toISOString().slice(0,10);
+    }
+    function fmtD(iso) { if (!iso) return "—"; const [y,m,d]=iso.split("-"); return `${m}/${d}/${y}`; }
+
+    function MilestoneSchedule({ reviewerEmail, onClose }) {
+      const [rows, setRows]       = useState([]);
+      const [loading, setLoading] = useState(false);
+      const [err, setErr]         = useState("");
+      const [updated, setUpdated] = useState(null);
+      const [auto, setAuto]       = useState(true);
+      const today = new Date().toISOString().slice(0,10);
+
+      const load = useCallback(async () => {
+        setLoading(true); setErr("");
+        try {
+          const raw = await proxyPost("/reviewer-report-data", { reviewerEmail });
+          if (raw.error) throw new Error(raw.error);
+          // Delivery date lives on the breaker units (subitems); take the earliest per PO line.
+          const dlBySlot = {};
+          (raw.units || []).forEach(u => {
+            const d = (u.delivery || "").slice(0,10);
+            if (!d || !u.parentId) return;
+            if (!dlBySlot[u.parentId] || d < dlBySlot[u.parentId]) dlBySlot[u.parentId] = d;
+          });
+          const out = (raw.slots || []).filter(s => parseInt(s.qty,10) > 0).map(s => {
+            const fb = (s.feedbackDue || "").slice(0,10);
+            const ft = (s.techDue || "").slice(0,10);
+            const dl = dlBySlot[s.id] || "";
+            return { line: parseInt(s.poLine,10), mfr: s.mfr, volt: s.voltage, qty: s.qty,
+                     d1: addMonths(fb,-3), fb, d2: addMonths(ft,-3), ft, d3: addMonths(dl,-3), dl };
+          }).sort((a,b) => (a.d1||"9").localeCompare(b.d1||"9") || a.line - b.line);
+          setRows(out); setUpdated(new Date());
+        } catch(e) { setErr("Failed to load milestones: " + e.message); }
+        finally { setLoading(false); }
+      }, [reviewerEmail]);
+
+      useEffect(() => { load(); }, [load]);
+      useEffect(() => {
+        if (!auto) return;
+        const t = setInterval(load, 60000);          // live refresh every 60 s
+        return () => clearInterval(t);
+      }, [auto, load]);
+
+      const noDelivery = rows.length > 0 && rows.every(r => !r.dl);
+      const th = { padding:"8px 10px", fontSize:11, fontWeight:700, color:"#fff", textAlign:"center", whiteSpace:"normal" };
+      const cell = (v, lead) => ({ padding:"7px 10px", fontSize:12, textAlign:"center",
+        background: v && v < today ? "#FDE2E2" : (lead ? "#EAF2FB" : "#fff"), color: v && v < today ? "#B42318" : "#1E293B" });
+
+      return (
+        <div style={{ position:"fixed", inset:0, zIndex:50, background:"#E2E8F0", overflow:"auto" }}>
+          <div className="bmcd-header">
+            <div className="bmcd-header-left">
+              <div className="bmcd-logo-wrap"><LogoMark/></div>
+              <div>
+                <div className="bmcd-title">Critical Milestone Schedule</div>
+                <div className="bmcd-title-sub">LIVE FROM MONDAY.COM · EQUIPMENT SLOT INVENTORY{updated ? " · UPDATED " + updated.toLocaleTimeString() : ""}</div>
+              </div>
+            </div>
+            <div className="bmcd-header-right">
+              <label style={{ color:"#fff", fontSize:12, display:"flex", alignItems:"center", gap:6 }}>
+                <input type="checkbox" checked={auto} onChange={e=>setAuto(e.target.checked)}/> Auto-refresh (60s)
+              </label>
+              <button onClick={load} disabled={loading} className="btn-header-neon">{loading ? "Loading…" : "Refresh"}</button>
+              <button onClick={onClose} className="btn-header-outline">← Back to Review</button>
+            </div>
+          </div>
+          <div style={{ padding:"20px 24px" }}>
+            {err && <div className="err-box">{err}</div>}
+            {noDelivery && <div className="err-box">No delivery dates found on the breaker units in Monday, so the delivery columns are blank.</div>}
+            <div style={{ fontSize:12, color:"#64748B", marginBottom:8 }}>Blue columns = 3 months before the milestone (decision needed by). Red = date has passed.</div>
+            <div style={{ overflowX:"auto", borderRadius:8, boxShadow:"0 1px 3px rgba(0,0,0,.15)" }}>
+              <table style={{ width:"100%", borderCollapse:"collapse", background:"#fff" }}>
+                <thead><tr style={{ background:"#002D59" }}>
+                  {["PO Line","MFG","kV","Qty"].map(h=><th key={h} style={th}>{h}</th>)}
+                  <th style={{...th,background:"#2E75B6"}}>Decision By<br/>(3 mo. before Feedback)</th><th style={th}>Feedback Due<br/>to MFG</th>
+                  <th style={{...th,background:"#2E75B6"}}>Decision By<br/>(3 mo. before Tech Details)</th><th style={th}>Finalized Tech<br/>Details Due</th>
+                  <th style={{...th,background:"#2E75B6"}}>Decision By<br/>(3 mo. before Delivery)</th><th style={th}>Delivery Date</th>
+                </tr></thead>
+                <tbody>
+                  {rows.map(r => (
+                    <tr key={r.line} style={{ borderTop:"1px solid #E2E8F0" }}>
+                      <td style={cell()}>{r.line}</td><td style={cell()}>{r.mfr}</td><td style={cell()}>{r.volt}</td><td style={cell()}>{r.qty}</td>
+                      <td style={cell(r.d1,true)}>{fmtD(r.d1)}</td><td style={cell(r.fb)}>{fmtD(r.fb)}</td>
+                      <td style={cell(r.d2,true)}>{fmtD(r.d2)}</td><td style={cell(r.ft)}>{fmtD(r.ft)}</td>
+                      <td style={cell(r.d3,true)}>{fmtD(r.d3)}</td><td style={cell(r.dl)}>{fmtD(r.dl)}</td>
+                    </tr>
+                  ))}
+                  {!loading && rows.length===0 && !err && <tr><td colSpan={10} style={{ padding:20, textAlign:"center", color:"#94A3B8" }}>No slots returned.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
 
     /* BMcD logo mark */
     const LogoMark = ({ size=28 }) => (
@@ -1249,6 +1352,7 @@ function UnitSummary({ breakers=[], oppNum }) {
       const [syncMsg,     setSyncMsg]     = useState("");
       const [reporting,   setReporting]   = useState(false);
       const [reportMsg,   setReportMsg]   = useState(null);
+      const [view, setView] = useState("review");
       const [selectedHist, setSelectedHist] = useState(null);
       const [notice,        setNotice]        = useState(null);
       const [promoteState,  setPromoteState]  = useState({});
@@ -1458,6 +1562,7 @@ function UnitSummary({ breakers=[], oppNum }) {
               </div>
             </div>
             <div className="bmcd-header-right">
+              <button onClick={()=>setView("milestones")} className="btn-header-outline" title="Live critical milestone schedule from Monday.com">Milestone Schedule</button>
               <button onClick={generateReports} disabled={reporting||syncing} className="btn-header-outline"
                 title="Download the Executive Summary (Word) and Board Summary (PDF) built from live Monday data">
                 {reporting ? "Generating…" : "Generate Reports"}
@@ -1470,7 +1575,7 @@ function UnitSummary({ breakers=[], oppNum }) {
               </button>
             </div>
           </div>
-
+{view==="milestones" && <MilestoneSchedule reviewerEmail={reviewerEmail} onClose={()=>setView("review")}/>}
           {/* Stats bar */}
           <div className="stats-bar">
             <div className="stat-item">
